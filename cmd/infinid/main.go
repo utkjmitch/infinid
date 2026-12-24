@@ -347,7 +347,7 @@ func (d *daemon) run(device string) error {
 		// protocol.DecodeFaults takes a *time.Location to assemble fault
 		// timestamps in (the plan text predates this parameter); time.Local
 		// matches DecodeFaults' own documented default for a nil loc.
-		if faults, fok := protocol.DecodeFaults(f, time.Local); fok && d.journal != nil {
+		if faults, fok := protocol.DecodeFaults(f, now, time.Local); fok && d.journal != nil {
 			d.journal.NoteFaults(faults, now)
 		}
 		if d.journal != nil {
