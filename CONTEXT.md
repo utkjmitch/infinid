@@ -30,10 +30,26 @@ mimicking Carrier's discontinued System Access Module.
 _Avoid_: poll (too generic), write (never)
 
 **Write Baseline**:
-The complete passive-observed snapshot of zone state a write payload is composed
-from. A SAM read-back is never a baseline source — a register that echoes zeros
+What must be known, and current, before a zone may be written: that zone's own
+state as seen by Passive Snoop. A SAM read-back is never a baseline source — a
+register that echoes zeros
 cannot anchor a write.
 _Avoid_: read-modify-write, last read
+
+**Zone Write**:
+A request to change one zone's setpoints, sent as the SAM. It has succeeded only
+when the wall control shows the new value, never because it was sent.
+_Avoid_: command (ambiguous with what the wall control tells equipment)
+
+**Hold**:
+The wall control's own state in which its schedule can't change a zone's
+setpoints. A timed hold ends by itself; a permanent hold ends at the panel.
+_Avoid_: override
+
+**Registration**:
+The wall control's record that an accessory exists, made by its installer setup.
+Whether it honors an unregistered SAM's Zone Writes is an open question.
+_Avoid_: pairing, commissioning
 
 **Verified Register**:
 A register whose byte layout was confirmed against ground truth in a dated
@@ -49,11 +65,11 @@ later analysis, never an error.
 
 - A **Zone** is identified by exactly one **Zone Index** and displays at most one
   **Zone Name**.
-- **Passive Snoop** and **SAM Read** are the only two feeds; only **SAM Read**
-  transmits.
+- **Passive Snoop** and **SAM Read** are the only two feeds. **SAM Read** and
+  **Zone Write** are the only things that transmit.
 - A register moves from **Archive-Unknown** handling to a decoder only by becoming
   a **Verified Register**.
-- A write is composed only from a **Write Baseline**, whose only source is
+- A **Zone Write** needs a **Write Baseline**, whose only source is
   **Passive Snoop**.
 
 ## Example dialogue

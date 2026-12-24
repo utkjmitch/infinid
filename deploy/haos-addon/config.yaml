@@ -1,7 +1,7 @@
 name: infinid
-version: "0.2.0"
+version: "0.3.0"
 slug: infinid
-description: "Carrier Infinity ABCD bus daemon — local decode + MQTT discovery (read-only)"
+description: "Carrier Infinity ABCD bus daemon — local decode + MQTT discovery (read-only unless writes are turned on)"
 arch:
   - aarch64
 startup: services
@@ -20,6 +20,7 @@ options:
   mqtt_password: ""
   zone_names: ""
   sam_reads: false
+  writes: "off"
   capture: true
   capture_max_mb: 1024
 schema:
@@ -29,5 +30,6 @@ schema:
   mqtt_password: password
   zone_names: str
   sam_reads: bool
+  writes: list(off|dry-run|armed)
   capture: bool
   capture_max_mb: int

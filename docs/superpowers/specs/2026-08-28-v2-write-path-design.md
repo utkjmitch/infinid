@@ -177,3 +177,32 @@ section marked v2.
 Schedule/vacation editing; non-3B03 registers until each is separately
 verified; multi-SAM coordination; HomeKit (rides the HA Climate Bridge);
 writes on any system the operator has not validated the decode on first.
+
+## Amendments, 2026-12-24 (proposed with the write-path plan)
+
+Where these differ from the text above, these apply once the plan is approved.
+
+1. **Write Baseline: the target zone only.** Rail 2 refuses a write unless
+   every zone's settings are known. The wall control's own zone never
+   broadcasts its settings, so that rule would refuse every write here. New
+   rule: the target zone must be known and current. For the wall control's own
+   zone, its damper must be current and the command must carry both heat and
+   cool. Every other zone's slot holds its last broadcast value, however old, or the
+   command's own values if it has none. No temperature slot is ever zero.
+2. **How a write names its zone: zero-based index in byte 0,** with the
+   changed-field flags in byte 2. infinitive's multi-zone fork, infinitESP and
+   infinitude's captures of a real accessory agree; only the wiki differs.
+3. **Tighter limits.** Heat 55-76 °F and cool 66-90 °F, in place of 55-90 for
+   both.
+4. **Fault table solved.** Entries start at byte 0 and the last two bytes are
+   the control's own day counter for today. Checked against the panel page and
+   the 08-27 incident record, so stage 1 needs no session at the panel.
+5. **Registration is the main open risk.** infinitESP documents that a control
+   ignores an emulated accessory until its installer setup is run again. Our
+   captures fit that: the control only ever answered 0x92 and never addressed
+   it first. A dry run can't settle this. The first live write does.
+6. **When Home Assistant goes quiet, infinid does nothing.** The last setting
+   stays and a person takes over at the wall (operator, 2026-12-24).
+7. **Hold moves up to stage 3, on only.** The first live test may send a
+   setpoint together with a hold, in case the control ignores a bare setpoint.
+   Clearing a hold is still refused.

@@ -71,10 +71,7 @@ func (e *Exporter) Reassert() {
 }
 
 func (e *Exporter) zoneName(z int) string {
-	if z-1 < len(e.cfg.ZoneNames) && z >= 1 && e.cfg.ZoneNames[z-1] != "" {
-		return e.cfg.ZoneNames[z-1]
-	}
-	return fmt.Sprintf("zone_%d", z)
+	return ZoneSlug(e.cfg.ZoneNames, z)
 }
 
 func (e *Exporter) availabilityTopic() string { return e.cfg.BaseTopic + "/availability" }

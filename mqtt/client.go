@@ -33,6 +33,10 @@ type PahoPublisher struct {
 	c          paho.Client
 	reconnects uint64 // atomic; incremented by the OnConnect handler
 	seen       uint64 // atomic; last value of reconnects consumed by Reconnected
+
+	subMu     sync.Mutex
+	subFilter string
+	subFn     func(topic string, payload []byte, retained bool)
 }
 
 // Connect dials the broker. broker is a URL like tcp://host:1883. The LWT
@@ -71,6 +75,7 @@ func Connect(broker, user, pass, clientID, availabilityTopic string) (*PahoPubli
 			// Runs on a paho-internal goroutine, not the caller's single
 			// publish-loop goroutine — touch only the atomic counter here.
 			atomic.AddUint64(&pp.reconnects, 1)
+			pp.resubscribe()
 		})
 	pp.c = paho.NewClient(opts)
 	tok := pp.c.Connect()
@@ -80,6 +85,45 @@ func Connect(broker, user, pass, clientID, availabilityTopic string) (*PahoPubli
 		}
 	}
 	return pp, nil
+}
+
+// Subscribe delivers messages matching filter to fn, now and after every
+// reconnect (the broker forgets subscriptions when a session drops). fn runs
+// on a paho goroutine and must not block or publish.
+func (p *PahoPublisher) Subscribe(filter string, fn func(topic string, payload []byte, retained bool)) {
+	p.subMu.Lock()
+	p.subFilter, p.subFn = filter, fn
+	p.subMu.Unlock()
+	if p.c.IsConnectionOpen() {
+		p.resubscribe()
+	}
+}
+
+func (p *PahoPublisher) resubscribe() {
+	p.subMu.Lock()
+	filter, fn := p.subFilter, p.subFn
+	p.subMu.Unlock()
+	if fn == nil {
+		return
+	}
+	tok := p.c.Subscribe(filter, 1, func(_ paho.Client, m paho.Message) {
+		fn(m.Topic(), m.Payload(), m.Retained())
+	})
+	go func() {
+		done := tok.WaitTimeout(10 * time.Second)
+		// The broker can answer and still say no (0x80); paho reports that
+		// only here, not as an error.
+		st, _ := tok.(*paho.SubscribeToken)
+		if done && tok.Error() == nil && (st == nil || st.Result()[filter] != 0x80) {
+			log.Printf("mqtt: subscribed to %s", filter)
+			return
+		}
+		log.Printf("mqtt: subscribe to %s failed (%v), trying again in 30 s", filter, tok.Error())
+		time.Sleep(30 * time.Second)
+		if p.c.IsConnectionOpen() {
+			p.resubscribe()
+		}
+	}()
 }
 
 // Publish implements Publisher. It reports an honest error rather than a

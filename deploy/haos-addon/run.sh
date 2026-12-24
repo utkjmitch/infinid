@@ -6,6 +6,7 @@ MQTT_BROKER=$(jq -r '.mqtt_broker' "$CONFIG")
 MQTT_USER=$(jq -r '.mqtt_user' "$CONFIG")
 ZONE_NAMES=$(jq -r '.zone_names' "$CONFIG")
 SAM=$(jq -r '.sam_reads' "$CONFIG")
+WRITES=$(jq -r '.writes // "off"' "$CONFIG")
 CAPTURE=$(jq -r '.capture' "$CONFIG")
 CAPTURE_MAX_MB=$(jq -r '.capture_max_mb' "$CONFIG")
 
@@ -20,6 +21,8 @@ set -- -serial "$SERIAL" \
 [ -n "$MQTT_BROKER" ] && set -- "$@" -mqtt-broker "$MQTT_BROKER" -mqtt-user "$MQTT_USER"
 [ -n "$ZONE_NAMES" ] && set -- "$@" -zone-names "$ZONE_NAMES"
 [ "$SAM" = "true" ] && set -- "$@" -sam
+# Only when asked: a build older than 0.3.0 does not know the flag.
+[ "$WRITES" = "off" ] || set -- "$@" -write "$WRITES"
 
 # Password travels via env, never argv (visible in process lists).
 INFINID_MQTT_PASS=$(jq -r '.mqtt_password' "$CONFIG")

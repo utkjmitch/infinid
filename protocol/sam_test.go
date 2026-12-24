@@ -139,7 +139,7 @@ func TestFaultHistory4202(t *testing.T) {
 	copy(p[0:7], []byte{171, 0x20, 9, 16, 0x13, 0x5c, 0x81})
 	// Entry 1: code 12, source 0x40, 14:30, same day, ACTIVE (bit7=0), count 3.
 	copy(p[7:14], []byte{12, 0x40, 14, 30, 0x13, 0x5c, 0x03})
-	faults, ok := DecodeFaults(samFrame([]byte{0x00, 0x42, 0x02}, p), loc)
+	faults, ok := DecodeFaults(samFrame([]byte{0x00, 0x42, 0x02}, p), noon, loc)
 	if !ok || len(faults) != 2 {
 		t.Fatalf("faults = %+v ok=%v, want 2 entries", faults, ok)
 	}
@@ -157,7 +157,7 @@ func TestFaultHistory4202(t *testing.T) {
 		t.Errorf("entry 1 = %+v", faults[1])
 	}
 	// nil loc defaults to time.Local.
-	local, ok := DecodeFaults(samFrame([]byte{0x00, 0x42, 0x02}, p), nil)
+	local, ok := DecodeFaults(samFrame([]byte{0x00, 0x42, 0x02}, p), noon, nil)
 	if !ok || len(local) == 0 || local[0].Time.Location() != time.Local {
 		t.Errorf("nil loc did not default to time.Local: %+v", local)
 	}
@@ -175,7 +175,7 @@ func TestFaultHistory4202(t *testing.T) {
 func TestFaultHistory4202EmptyTable(t *testing.T) {
 	loc := time.UTC
 	p := make([]byte, 70) // same 70-byte entry-table shape, every slot zero
-	faults, ok := DecodeFaults(samFrame([]byte{0x00, 0x42, 0x02}, p), loc)
+	faults, ok := DecodeFaults(samFrame([]byte{0x00, 0x42, 0x02}, p), noon, loc)
 	if !ok {
 		t.Fatal("valid-shape all-empty fault table must return ok=true")
 	}
@@ -186,10 +186,10 @@ func TestFaultHistory4202EmptyTable(t *testing.T) {
 	// Companion: guard failures must still return false even though the
 	// empty-but-valid case above now returns true — the fix only changes
 	// what happens after the guards pass.
-	if _, ok := DecodeFaults(samFrame([]byte{0x00, 0x42, 0x03}, p), loc); ok {
+	if _, ok := DecodeFaults(samFrame([]byte{0x00, 0x42, 0x03}, p), noon, loc); ok {
 		t.Error("wrong-register frame must return ok=false")
 	}
-	if _, ok := DecodeFaults(samFrame([]byte{0x00, 0x42, 0x02}, make([]byte, 69)), loc); ok {
+	if _, ok := DecodeFaults(samFrame([]byte{0x00, 0x42, 0x02}, make([]byte, 69)), noon, loc); ok {
 		t.Error("below-minimum-length frame must return ok=false")
 	}
 }
@@ -223,26 +223,15 @@ func TestSAMMalformedInput(t *testing.T) {
 			t.Errorf("readings = %d, want 0", len(rs))
 		}
 	})
-	t.Run("4202 with 72-byte payload (2-byte header + 70 tail-anchored entries)", func(t *testing.T) {
-		p := make([]byte, 72)
-		copy(p[2:9], []byte{171, 0x20, 9, 16, 0x13, 0x5c, 0x81})
-		faults, ok := DecodeFaults(samFrame([]byte{0x00, 0x42, 0x02}, p), time.UTC)
-		if !ok || len(faults) != 1 {
-			t.Fatalf("faults = %+v ok=%v, want 1 entry", faults, ok)
-		}
-		if faults[0].Code != 171 {
-			t.Errorf("entry 0 code = %v, want 171", faults[0].Code)
-		}
-	})
 	t.Run("4202 with 69-byte payload (below the 70-byte minimum)", func(t *testing.T) {
-		if _, ok := DecodeFaults(samFrame([]byte{0x00, 0x42, 0x02}, make([]byte, 69)), time.UTC); ok {
+		if _, ok := DecodeFaults(samFrame([]byte{0x00, 0x42, 0x02}, make([]byte, 69)), noon, time.UTC); ok {
 			t.Error("69-byte payload must return ok=false")
 		}
 	})
 	t.Run("4202 wrong-register frame", func(t *testing.T) {
 		p := make([]byte, 70)
 		copy(p[0:7], []byte{171, 0x20, 9, 16, 0x13, 0x5c, 0x81})
-		if _, ok := DecodeFaults(samFrame([]byte{0x00, 0x42, 0x03}, p), time.UTC); ok {
+		if _, ok := DecodeFaults(samFrame([]byte{0x00, 0x42, 0x03}, p), noon, time.UTC); ok {
 			t.Error("wrong-register frame must return ok=false")
 		}
 	})
@@ -255,7 +244,7 @@ func TestSAMMalformedInput(t *testing.T) {
 		copy(p[0:7], []byte{171, 0x20, 9, 16, 0x13, 0x5c, 0x81})
 		f := bus.Frame{Src: bus.DevHeatPump, Dst: bus.DevSAM, Op: bus.OpAck06,
 			Data: append([]byte{0x00, 0x42, 0x02}, p...)}
-		if _, ok := DecodeFaults(f, time.UTC); ok {
+		if _, ok := DecodeFaults(f, noon, time.UTC); ok {
 			t.Error("non-wall-control src must return ok=false")
 		}
 	})

@@ -11,17 +11,20 @@ Linux machine near your equipment, this is for you.
 
 ## Status
 
-**v1 (in development): read-only.** Passively decodes zone
+**v1 (default): read-only.** Passively decodes zone
 temperatures/humidity/setpoints, damper positions, blower RPM/CFM, and
 outdoor-unit diagnostics from bus traffic, and publishes everything to Home
 Assistant via MQTT discovery. Fault history, filter life, and system mode
 are not on the passive bus at all — they require enabling SAM reads
-(`-sam`, off by default). v1 has no write path at all — it cannot command
-your equipment. The only optional transmission (`-sam`, off by default)
-issues read requests and nothing else, and is physically unable to
-construct anything but reads.
+(`-sam`, off by default). SAM reads are physically unable to construct
+anything but reads.
 
-v2 will add setpoint/mode writes via SAM emulation, gated on validated decode.
+**v2 (experimental, off by default): zone setpoints.** With `-sam` and
+`-write armed`, infinid can change a zone's heat or cool setpoint, within
+hard limits, from an MQTT command. `-write dry-run` reports the exact frame
+and sends nothing. No live write has been tested yet, and a wall control may
+ignore a device it hasn't registered. Without `-write`, infinid can't command
+your equipment.
 
 ## What you get
 

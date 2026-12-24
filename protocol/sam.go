@@ -134,24 +134,22 @@ type Fault struct {
 	Count  int
 }
 
-// faultEpochUTC — 4202 day counts are days since 2013-01-01 (nonstandard,
-// verified against cloud equipment_events by prior art: two sources,
-// infinitesp + infinitude). Day math is done in UTC and only converted to
-// the caller's zone for the final wall-clock assembly, so a day boundary
-// never shifts under a zone with a midnight DST transition (e.g.
-// America/Santiago) the way it would if AddDate ran in local time.
-var faultEpochUTC = time.Date(2013, 1, 1, 0, 0, 0, 0, time.UTC)
+// legacyFaultEpoch anchors 70-byte replies, which carry no day counter of
+// their own (prior art: infinitesp + infinitude). Not verified here.
+var legacyFaultEpoch = time.Date(2013, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// DecodeFaults parses a 4202 fault-history reply: 10 entries × 7 bytes,
-// newest first; 70 or 72 byte payloads observed (entries at the tail — see
-// below). ok=false when f fails the op/register/length shape guards — a
-// frame that passes them is a valid fault-table reply even when every slot
-// is empty (e.g. right after a panel fault reset), so ok=true there too;
-// callers distinguish "no faults" from "not decodable" via ok, not len(out).
+// DecodeFaults parses a 4202 fault-history reply: 10 entries of 7 bytes,
+// newest first, then (72-byte replies) the control's own day counter for
+// today. An entry's date is today minus the difference, so the counter's
+// starting point doesn't matter. Verified against the 2026-08-28 reply: it
+// dates code 172 to 2026-07-28 09:16, as the panel page showed, and code 146
+// to 08-25 and 08-27, as the incident record has it.
 //
-// loc controls the zone the entry timestamps are assembled in; a nil loc
-// defaults to time.Local.
-func DecodeFaults(f bus.Frame, loc *time.Location) ([]Fault, bool) {
+// now is when the reply arrived; loc is the zone the control's clock is in
+// (nil = time.Local). ok=false means "not decodable": wrong shape, or a
+// 72-byte reply within 5 minutes of midnight, when the control's day and ours
+// may differ. ok=true with no faults is a real, empty table.
+func DecodeFaults(f bus.Frame, now time.Time, loc *time.Location) ([]Fault, bool) {
 	if loc == nil {
 		loc = time.Local
 	}
@@ -162,13 +160,17 @@ func DecodeFaults(f bus.Frame, loc *time.Location) ([]Fault, bool) {
 		return nil, false
 	}
 	p := f.Data[3:]
-	// Tail-anchor assumption: on the one payload length seen (72 bytes) the
-	// two leading bytes precede the entry table; prior art, no local
-	// capture behind it. Confirm at the Task 16 live gate before trusting
-	// this on a real 72-byte reply.
-	p = p[len(p)-70:]
+	epoch := legacyFaultEpoch
+	if len(p) >= 72 {
+		local := now.In(loc)
+		if m := local.Hour()*60 + local.Minute(); m < 5 || m >= 24*60-5 {
+			return nil, false
+		}
+		epoch = time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC).
+			AddDate(0, 0, -int(u16(p, 70)))
+	}
 	var out []Fault
-	for i := 0; i+7 <= len(p); i += 7 {
+	for i := 0; i < 70; i += 7 {
 		e := p[i : i+7]
 		days := int(u16(e, 4))
 		if e[0] == 0 && e[1] == 0 && days == 0 {
@@ -178,7 +180,7 @@ func DecodeFaults(f bus.Frame, loc *time.Location) ([]Fault, bool) {
 		if hour > 23 || min > 59 {
 			continue // half-corrupt slot: time.Date would silently normalize this
 		}
-		day := faultEpochUTC.AddDate(0, 0, days)
+		day := epoch.AddDate(0, 0, days)
 		out = append(out, Fault{
 			Code:   int(e[0]),
 			Source: e[1],
