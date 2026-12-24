@@ -22,13 +22,14 @@ Written 2026-12-24. Not approved for building. The code below was compiled and i
 | **Known** | There is room on the bus: about 50 quiet gaps of 100 ms or more each minute. A write takes 42 ms. |
 | **Known** | How to read the fault table. The saved 2026-08-28 reply decodes from the front, and three of its dates match independent records. |
 | **Not known** | **Whether the wall control will act on our writes at all.** infinitESP's README says a control ignores a new accessory until the installer setup is run again. In our captures the control only ever answered address 0x92 and never started a conversation with it, and every clean reply about zones was zeros. Both fit "not registered". Neither proves it. |
-| **Not known** | Whether a changed setpoint stays, or falls back at the next schedule period. |
+| **Not known** | Whether a changed setpoint stays. No schedule is running (operator, 2026-12-24), so nothing should override it. |
 
-Task 6 answers both unknowns with one small change. If the control ignores us, work stops there and the operator decides (see "If the wall control ignores the write").
+Task 6 answers both unknowns with up to three small changes. If the control ignores all three, work stops there and the operator decides (see "If the wall control ignores the write").
 
 ## Global Constraints
 
-- Write register 3B03 only, heat and cool setpoints only. No mode, no fan, no hold.
+- Write register 3B03 only: heat setpoint, cool setpoint, and turning a hold on. No mode, no fan, and no clearing a hold.
+- The hold is for the first live test. The room controller doesn't send it: the operator sets the hold at the wall when a zone goes live.
 - Heat 55-76 °F, cool 66-90 °F, cool at least 2 above heat. Outside that: refused with a reason, never adjusted.
 - Off by default. Writing needs both `-sam` and `-write armed`.
 - Nothing is sent unless the bus has been quiet for 50 ms, and at least 2 s after our last transmission.
@@ -307,7 +308,7 @@ In `cmd/infinid/main.go`, change `protocol.DecodeFaults(f, time.Local)` to `prot
 **Files:** Create `samctl/encode.go`, `samctl/controller.go`. Tests: `samctl/encode_test.go`, `samctl/controller_test.go`.
 
 **Interfaces:**
-- Produces `Command{Zone, Heat, Cool int}` (0 = leave alone), `Encode(Command, state.Snapshot) (bus.Frame, error)`.
+- Produces `Command{Zone, Heat, Cool int; Hold bool}` (0 = leave alone), `Encode(Command, state.Snapshot) (bus.Frame, error)`.
 - Produces `New(w io.Writer, armed bool, report func(Result)) *Controller` with `Submit(Command, now)`, `Tick(now, lastByte, snapshot func() state.Snapshot)`, `NoteFrame(bus.Frame, now)`, `Busy() bool`.
 - Produces `Result` and phases `DryRun, Sent, Acknowledged, Confirmed, Failed, Refused`.
 
@@ -386,6 +387,7 @@ func TestEncodeRefusals(t *testing.T) {
 		{"zone 0", Command{Zone: 0, Heat: 70}, house(), "does not exist"},
 		{"zone 9", Command{Zone: 9, Heat: 70}, house(), "does not exist"},
 		{"empty", Command{Zone: 3}, house(), "nothing to change"},
+		{"hold alone", Command{Zone: 3, Hold: true}, house(), "nothing to change"},
 		{"heat low", Command{Zone: 3, Heat: 54}, house(), "outside"},
 		{"heat high", Command{Zone: 3, Heat: 77}, house(), "outside"},
 		{"heat negative", Command{Zone: 3, Heat: -1}, house(), "outside"},
@@ -416,6 +418,16 @@ func TestEncodeZone1(t *testing.T) {
 	}
 }
 
+func TestEncodeHold(t *testing.T) {
+	f, err := Encode(Command{Zone: 3, Heat: 69, Hold: true}, house())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := f.Data[3:]; p[2] != 0x06 || p[11] != 0x04 || p[14] != 69 {
+		t.Errorf("flags %02x, hold bits %02x, heat %d", p[2], p[11], p[14])
+	}
+}
+
 // Only sam (reads) and samctl (writes) may turn a frame into wire bytes.
 func TestNothingElseEncodesFrames(t *testing.T) {
 	err := filepath.WalkDir("..", func(path string, d os.DirEntry, err error) error {
@@ -443,8 +455,9 @@ func TestNothingElseEncodesFrames(t *testing.T) {
 
 ```go
 // Package samctl is the only code in infinid that can build a write frame.
-// It writes one register (3B03, zone settings) and two fields in it (the heat
-// and cool setpoints). Everything else is refused here, not by the caller.
+// It writes one register (3B03, zone settings) and three fields in it (the
+// heat and cool setpoints, and turning a hold on). Everything else is refused
+// here, not by the caller.
 package samctl
 
 import (
@@ -459,6 +472,7 @@ type Command struct {
 	Zone int
 	Heat int
 	Cool int
+	Hold bool // also mark the zone held; it can't be cleared from here
 }
 
 // Limits. A value outside them is refused, never adjusted.
@@ -474,10 +488,12 @@ const (
 const (
 	offZone  = 0
 	offFlags = 2
+	offHold  = 11
 	offHeat  = 12
 	offCool  = 20
 	size3B03 = 150
 
+	flagHold = 0x02
 	flagHeat = 0x04
 	flagCool = 0x08
 )
@@ -544,6 +560,10 @@ func Encode(cmd Command, snap state.Snapshot) (bus.Frame, error) {
 
 	p := make([]byte, size3B03)
 	p[offZone] = byte(cmd.Zone - 1)
+	if cmd.Hold {
+		flags |= flagHold
+		p[offHold] = 1 << (cmd.Zone - 1)
+	}
 	p[offFlags] = flags
 	for z := 1; z <= 8; z++ {
 		h, c, ok := observed(snap.Zones[z])
@@ -755,7 +775,7 @@ func TestSafetySweep(t *testing.T) {
 			r.c.Submit(Command{Zone: rng.Intn(11) - 1, Heat: rng.Intn(400) - 50, Cool: rng.Intn(400) - 50}, r.now)
 		}
 		if rng.Intn(2) == 0 {
-			r.c.Submit(Command{Zone: 1 + rng.Intn(3), Heat: 50 + rng.Intn(30), Cool: 60 + rng.Intn(35)}, r.now)
+			r.c.Submit(Command{Zone: 1 + rng.Intn(3), Heat: 50 + rng.Intn(30), Cool: 60 + rng.Intn(35), Hold: rng.Intn(3) == 0}, r.now)
 		}
 		z := 2 + rng.Intn(2)
 		r.snap.Zones[z] = map[string]state.Field{
@@ -781,8 +801,15 @@ func TestSafetySweep(t *testing.T) {
 			f.Data[0] != 0 || f.Data[1] != 0x3b || f.Data[2] != 0x03 {
 			t.Fatalf("not a zone settings write: %s", f)
 		}
-		if p[2] == 0 || p[2]&^0x0c != 0 || p[0] > 7 {
+		if p[2] == 0 || p[2]&^0x0e != 0 || p[2]&0x0c == 0 || p[0] > 7 {
 			t.Fatalf("flags %02x zone %d", p[2], p[0])
+		}
+		wantHold := byte(0)
+		if p[2]&0x02 != 0 {
+			wantHold = 1 << p[0]
+		}
+		if p[11] != wantHold {
+			t.Fatalf("hold bits %02x for zone index %d", p[11], p[0])
 		}
 		heat, cool := int(p[12+p[0]]), int(p[20+p[0]])
 		if p[2]&0x04 != 0 && (heat < HeatMin || heat > HeatMax) ||
@@ -1005,6 +1032,7 @@ func TestParseCommand(t *testing.T) {
 	}{
 		{"infinid/cmd/zone/basement/set", `{"heat":69}`, samctl.Command{Zone: 3, Heat: 69}},
 		{"infinid/cmd/zone/bedrooms/set", `{"heat":68,"cool":78}`, samctl.Command{Zone: 1, Heat: 68, Cool: 78}},
+		{"infinid/cmd/zone/basement/set", `{"heat":69,"hold":true}`, samctl.Command{Zone: 3, Heat: 69, Hold: true}},
 		{"infinid/cmd/zone/zone_5/set", `{"cool":78}`, samctl.Command{Zone: 5, Cool: 78}},
 	}
 	for _, c := range good {
@@ -1022,6 +1050,7 @@ func TestParseCommand(t *testing.T) {
 		{"infinid/cmd/zone/attic/set", `{"heat":69}`, false, "no zone"},
 		{"other/cmd/zone/basement/set", `{"heat":69}`, false, "not a command"},
 		{"infinid/cmd/zone/basement/set", ``, false, "bad command"},
+		{"infinid/cmd/zone/basement/set", `{"heat":69,"hold":false}`, false, "cleared at the wall"},
 		{"infinid/cmd/zone/basement/set", `69`, false, "bad command"},
 		{"infinid/cmd/zone/basement/set", `{"heat":69.5}`, false, "bad command"},
 		{"infinid/cmd/zone/basement/set", `{"heat":0}`, false, "not a temperature"},
@@ -1070,7 +1099,8 @@ func ResultTopic(base string, names []string, zone int) string {
 }
 
 // ParseCommand turns one message into a command. The payload is
-// {"heat": 70} and/or {"cool": 78}; anything else in it is an error.
+// {"heat": 70} and/or {"cool": 78}, plus {"hold": true} to hold the zone too;
+// anything else in it is an error, including an attempt to clear a hold.
 //
 // A retained message is refused. The broker replays those on every
 // reconnect, so an old one would change the thermostat out of nowhere.
@@ -1093,8 +1123,9 @@ func ParseCommand(base string, names []string, topic string, payload []byte, ret
 		return cmd, errors.New("retained commands are refused")
 	}
 	var in struct {
-		Heat *int `json:"heat"`
-		Cool *int `json:"cool"`
+		Heat *int  `json:"heat"`
+		Cool *int  `json:"cool"`
+		Hold *bool `json:"hold"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(payload))
 	dec.DisallowUnknownFields()
@@ -1108,6 +1139,12 @@ func ParseCommand(base string, names []string, topic string, payload []byte, ret
 		if v != nil && *v == 0 {
 			return cmd, errors.New("bad command: 0 is not a temperature")
 		}
+	}
+	if in.Hold != nil {
+		if !*in.Hold {
+			return cmd, errors.New("bad command: a hold is cleared at the wall")
+		}
+		cmd.Hold = true
 	}
 	if in.Heat != nil {
 		cmd.Heat = *in.Heat
@@ -1684,6 +1721,7 @@ diff --git a/deploy/haos-addon/run.sh b/deploy/haos-addon/run.sh
 With `-write dry-run` or `-write armed`:
 
 - `infinid/cmd/zone/<zone>/set`: `{"heat": 70}` and/or `{"cool": 78}`, whole °F.
+  Add `"hold": true` to hold the zone as well. A hold can't be cleared this way.
   Retained messages, unknown fields and values outside the limits are refused.
 - `infinid/cmd/zone/<zone>/result` (not retained): one message per step, with
   `phase` = `dry_run`, `sent`, `acknowledged`, `confirmed`, `failed` or `refused`,
@@ -1714,25 +1752,35 @@ With `-write dry-run` or `-write armed`:
 
 ### Task 6: First live write, operator at the wall
 
-**Needs the operator's go-ahead and presence.** Not between 7:00 and 7:30 AM. The test lowers a heat setting by one degree, so it can't start the furnace.
+**Needs the operator's go-ahead and presence.** Not between 7:00 and 7:30 AM. Every try lowers a heat setting by one degree, so none can start the furnace.
 
-- [ ] **Step 1: Write down** each zone's setting from the panel, and whether the panel shows a hold.
+- [ ] **Step 1: Write down** each zone's heat and cool settings from the panel, and whether it shows a hold. Bedrooms' settings are only visible there.
 - [ ] **Step 2: Set `writes: armed`, restart, and wait** until each zone's settings are current again.
-- [ ] **Step 3: Send Basement one degree lower** (heat 70 to 69, or one below whatever Step 1 showed).
-- [ ] **Step 4: Read the outcome** from the result messages and the panel:
+- [ ] **Step 3: Make up to three tries. Stop at the first that works.**
+
+| Try | Command | Proof |
+|---|---|---|
+| A | Basement `{"heat": 69}` (one below Step 1's setting) | `confirmed`, and the panel |
+| B | The same with `"hold": true` | `confirmed`, and the panel |
+| C | Bedrooms, one degree lower, sent with its current cool setting | The panel only; the result stops at `acknowledged` |
+
+Read each result before the next try:
 
 | What happens | What it means | Next |
 |---|---|---|
-| `confirmed`, panel shows 69, others unchanged | Writes work | Step 5 |
-| `failed`, "accepted, but … never showed" | It heard us and ignored us | Stop. See "If the wall control ignores the write" |
-| `failed`, "no answer" after 3 sends | It doesn't answer us | Stop. See "If the wall control ignores the write" |
-| `failed`, "rejected" | It refused, with a code | Stop. Record the code |
+| The new value shows, other zones unchanged | Writes work | Step 4 |
+| `failed`, "accepted, but ... never showed" | It heard us and ignored us | Next try |
+| `failed`, "no answer" after 3 sends | It doesn't answer us | Next try |
+| `failed`, "rejected" | It refused, with a code | Record the code. Next try |
 | Another zone changed | It reads the zone byte differently | Stop. Restore at the panel |
 | New fault, alarm, or the panel objects | We upset it | Stop. `writes: off`, restart, watch the panel |
 
-- [ ] **Step 5: Put Basement back** the same way. Expected: `confirmed`. This one may start the furnace, as any setting change at the wall would.
-- [ ] **Step 6: Repeat for Living Room, then Bedrooms.** For Bedrooms the result stops at `acknowledged`, so the panel is the proof: the operator reads it out.
-- [ ] **Step 7: Check that it sticks.** Leave Basement one degree lower through the next schedule change and see whether it holds. If it falls back, the next plan adds the hold flag, which has its own live check.
+If all three fail, stop. See "If the wall control ignores the write".
+
+- [ ] **Step 4: Put the zone back** the same way. This one may start the furnace, as any setting change at the wall would. If try B set a hold that wasn't there in Step 1, clear it at the panel.
+- [ ] **Step 5: Repeat for the zones not yet tested,** using the form that worked.
+- [ ] **Step 6: See whether Bedrooms has become readable.** Look at the `3B03` replies in the recording. If they now hold real settings, the control has accepted us.
+- [ ] **Step 7: Check that it sticks.** Leave Basement one degree lower overnight. No schedule is running, so it should still be there in the morning.
 - [ ] **Step 8: Unplug test.** Pull the USB adapter for ten minutes. Expected: panel normal, no new fault, furnace answers a one-degree change at the wall. Plug it back in.
 - [ ] **Step 9: Set `writes: dry-run`, restart,** and write the session up in `docs/experiments/`. Nothing stays armed until the room controller is ready for Basement.
 
@@ -1747,9 +1795,9 @@ The likely reason is that the wall control hasn't registered us as an accessory.
 - It changes the control's own configuration, so the earlier "nothing but a zone setting" boundary moves.
 - Reports are mixed: one owner's control registered after one missing answer was added, another's completed setup and still didn't list the device.
 
-So the choice goes to the operator with the evidence from Task 6. Nothing in this plan runs the installer setup.
+**Nobody runs the installer setup until the operator has seen the test results and decided.** Asked in advance on 2026-12-24, the operator first said never, then "Not final, we need to test".
 
 ## Not in this plan
 
-- **Home Assistant climate entities, hold, mode, fan.** Later stages of the spec.
-- **Return to a safe setting when Home Assistant goes quiet for 15 minutes.** Added to the spec, built with the Basement go-live, because until then nothing sends unattended.
+- **Home Assistant climate entities, clearing a hold, mode, fan.** Later stages of the spec.
+- **Room control itself:** wall overrides, alerts, and what happens after an outage. Those rules are in the room controller's own design. With no command, infinid leaves every setting alone.
