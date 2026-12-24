@@ -98,6 +98,18 @@ exist (v2), they arrive via MQTT command topics behind broker auth — never
 REST. This is what makes the unauthenticated debug port acceptable on a
 trusted LAN; do not add POST/PUT handlers.
 
+## Commands (v2, off by default)
+
+With `-write dry-run` or `-write armed`:
+
+- `infinid/cmd/zone/<zone>/set`: `{"heat": 70}` and/or `{"cool": 78}`, whole °F.
+  Add `"hold": true` to hold the zone as well. A hold can't be cleared this way.
+  Retained messages, unknown fields and values outside the limits are refused.
+- `infinid/cmd/zone/<zone>/result` (not retained): one message per step, with
+  `phase` = `dry_run`, `sent`, `acknowledged`, `confirmed`, `failed` or `refused`,
+  and `detail` saying why. `confirmed` means the wall control broadcast the new
+  value. The wall control's own zone can only reach `acknowledged`.
+
 ## Devices
 
 One `infinid` hub device (diagnostics, counters, health) + one device per

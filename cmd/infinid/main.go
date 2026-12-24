@@ -17,6 +17,7 @@ import (
 	"github.com/utkjmitch/infinid/protocol"
 	"github.com/utkjmitch/infinid/rest"
 	"github.com/utkjmitch/infinid/sam"
+	"github.com/utkjmitch/infinid/samctl"
 	"github.com/utkjmitch/infinid/state"
 )
 
@@ -62,11 +63,16 @@ func main() {
 	baseTopic := flag.String("mqtt-base-topic", "infinid", "state topic base")
 	zoneNamesFlag := flag.String("zone-names", "", "comma-separated zone names by index, e.g. bedrooms,living_room,basement")
 	samEnabled := flag.Bool("sam", false, "enable active SAM reads (default: passive-only)")
+	writeMode := flag.String("write", writeOff, "zone setpoint writes: off, dry-run or armed (needs -sam)")
 	journalPath := flag.String("journal", "", "event journal JSONL path (empty = journal off)")
 	restAddr := flag.String("rest", "127.0.0.1:8099", "REST debug listen address (empty = REST off)")
 	flag.Parse()
 	if *serialDev == "" {
 		log.Fatal("-serial is required")
+	}
+
+	if err := checkWriteMode(*writeMode, *samEnabled, *mqttBroker); err != nil {
+		log.Fatal(err)
 	}
 
 	zoneNames := parseZoneNames(*zoneNamesFlag)
@@ -127,6 +133,13 @@ func main() {
 	d := &daemon{
 		rec: rec, st: st, journal: journal, exporter: exporter, pub: pub,
 		samEnabled: *samEnabled, verbose: *verbose,
+		writeMode: *writeMode, baseTopic: *baseTopic, zoneNames: zoneNames,
+		results: make(chan samctl.Result, 64),
+	}
+	if *writeMode != writeOff {
+		go d.resultLoop(pub)
+		pub.Subscribe(mqtt.CommandFilter(*baseTopic), d.handleCommand)
+		log.Printf("write: %s, listening on %s", *writeMode, mqtt.CommandFilter(*baseTopic))
 	}
 
 	if *restAddr != "" {
@@ -153,7 +166,7 @@ func main() {
 	}
 }
 
-const version = "0.2.0"
+const version = "0.3.0"
 
 // parseZoneNames validates entity-id-safe slugs: lowercase a-z, 0-9, _.
 func parseZoneNames(s string) []string {
@@ -184,6 +197,11 @@ type daemon struct {
 	pub        *mqtt.PahoPublisher // amendment A2: kept so publishLoop can poll Reconnected()
 	samEnabled bool
 	verbose    bool
+	writeMode  string
+	baseTopic  string
+	zoneNames  []string
+	results    chan samctl.Result
+	ctl        *samctl.Controller // nil while the bus is closed; guarded by schedMu
 
 	mu            sync.Mutex
 	frames        uint64
@@ -222,13 +240,20 @@ func (d *daemon) statusMap() map[string]any {
 	}
 }
 
+func (d *daemon) snapshotNow() state.Snapshot { return d.st.Snapshot(time.Now()) }
+
 func (d *daemon) run(device string) error {
 	port, err := bus.OpenSerial(device)
 	if err != nil {
 		return err
 	}
 	defer port.Close()
-	log.Printf("listening on %s (sam=%v)", device, d.samEnabled)
+	log.Printf("listening on %s (sam=%v, write=%s)", device, d.samEnabled, d.writeMode)
+	line := newTap(port, d.rec)
+	faultEvery := time.Hour
+	if d.writeMode != writeOff {
+		faultEvery = 5 * time.Minute // a write that upsets the control shows up here
+	}
 
 	var sched *sam.Scheduler
 	// lastSchedFailures is the scheduler's own cumulative Failures() count as
@@ -241,11 +266,11 @@ func (d *daemon) run(device string) error {
 	// atomic/lock of its own beyond that.
 	var lastSchedFailures int
 	if d.samEnabled {
-		sched = sam.New(port, []sam.Target{
+		sched = sam.New(line, []sam.Target{
 			{Reg: [3]byte{0x00, 0x3b, 0x02}, Interval: 10 * time.Second},
 			{Reg: [3]byte{0x00, 0x3b, 0x03}, Interval: 10 * time.Second},
 			{Reg: [3]byte{0x00, 0x3b, 0x05}, Interval: time.Hour},
-			{Reg: [3]byte{0x00, 0x42, 0x02}, Interval: time.Hour},
+			{Reg: [3]byte{0x00, 0x42, 0x02}, Interval: faultEvery},
 		})
 
 		// Amendment A1: the plan only calls sched.Tick after a frame
@@ -286,7 +311,9 @@ func (d *daemon) run(device string) error {
 					// below), so the read-modify-write can't interleave
 					// with the other goroutine's and lose an update.
 					d.schedMu.Lock()
-					sched.Tick(now)
+					if !d.readsPaused() {
+						sched.Tick(now)
+					}
 					fails := sched.Failures()
 					delta := fails - lastSchedFailures
 					lastSchedFailures = fails
@@ -299,7 +326,35 @@ func (d *daemon) run(device string) error {
 		}()
 	}
 
-	dec := bus.NewDecoder(port)
+	if d.writeMode != writeOff {
+		d.schedMu.Lock()
+		d.ctl = samctl.New(line, d.writeMode == writeArmed, d.noteResult)
+		d.schedMu.Unlock()
+		stop, done := make(chan struct{}), make(chan struct{})
+		// Joined before port.Close, for the same reason as the ticker above.
+		defer func() {
+			close(stop)
+			<-done
+			d.schedMu.Lock()
+			d.ctl = nil
+			d.schedMu.Unlock()
+		}()
+		go func() {
+			defer close(done)
+			ticker := time.NewTicker(20 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-ticker.C:
+					d.tickWrites(line, time.Now())
+				}
+			}
+		}()
+	}
+
+	dec := bus.NewDecoder(line)
 	// lastResyncs mirrors lastSchedFailures for dec.Resyncs(): dec is also
 	// rebuilt fresh on every reconnect, so d.crcResyncs accumulates deltas
 	// across reconnects the same way (review item 3). Only the frame loop
@@ -359,8 +414,13 @@ func (d *daemon) run(device string) error {
 			// call sites can't race each other into a lost or regressed
 			// sam_failures update.
 			d.schedMu.Lock()
+			if d.ctl != nil {
+				d.ctl.NoteFrame(f, now)
+			}
 			sched.NoteFrame(f, now)
-			sched.Tick(now) // between frames = the natural inter-frame gap
+			if !d.readsPaused() {
+				sched.Tick(now) // between frames = the natural inter-frame gap
+			}
 			fails := sched.Failures()
 			delta := fails - lastSchedFailures
 			lastSchedFailures = fails
