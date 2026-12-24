@@ -187,7 +187,7 @@ Where these differ from the text above, these apply once the plan is approved.
    broadcasts its settings, so that rule would refuse every write here. New
    rule: the target zone must be known and current. For the wall control's own
    zone, its damper must be current and the command must carry both heat and
-   cool. Every other zone's slot holds its last broadcast value, or the
+   cool. Every other zone's slot holds its last broadcast value, however old, or the
    command's own values if it has none. No temperature slot is ever zero.
 2. **How a write names its zone: zero-based index in byte 0,** with the
    changed-field flags in byte 2. infinitive's multi-zone fork, infinitESP and

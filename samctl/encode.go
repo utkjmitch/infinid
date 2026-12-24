@@ -42,21 +42,32 @@ const (
 	flagCool = 0x08
 )
 
-// observed returns a zone's setpoints as last broadcast by the wall control.
-func observed(zone map[string]state.Field) (heat, cool int, ok bool) {
+// setpoints returns a zone's settings as last broadcast by the wall control,
+// -1 for one never seen. fresh is false if either is missing or stale.
+func setpoints(zone map[string]state.Field) (heat, cool int, fresh bool) {
+	heat, cool = -1, -1
 	h, hok := zone["heat_setpoint"]
 	c, cok := zone["cool_setpoint"]
-	if !hok || !cok || h.Stale || c.Stale {
-		return 0, 0, false
+	if hok {
+		heat = int(h.Value)
 	}
-	return int(h.Value), int(c.Value), true
+	if cok {
+		cool = int(c.Value)
+	}
+	return heat, cool, hok && cok && !h.Stale && !c.Stale
+}
+
+// plausible reports whether both values could be real thermostat settings.
+func plausible(heat, cool int) bool {
+	return heat >= 40 && heat <= 99 && cool >= 40 && cool <= 99
 }
 
 // Encode builds the write frame for cmd, or says why it will not.
 //
 // The wall control applies only the flagged fields of the named zone. The
 // other temperature slots are still filled: with what the bus last showed for
-// that zone, or with this command's own values for a zone the bus never shows.
+// that zone, however old, or with this command's own values if it never showed
+// anything believable.
 // If a control ever ignored the flags, no zone would receive a zero.
 func Encode(cmd Command, snap state.Snapshot) (bus.Frame, error) {
 	refuse := func(format string, a ...any) (bus.Frame, error) {
@@ -78,7 +89,7 @@ func Encode(cmd Command, snap state.Snapshot) (bus.Frame, error) {
 	if !ok {
 		return refuse("zone %d has not been seen on the bus", cmd.Zone)
 	}
-	heat, cool, seen := observed(zone)
+	heat, cool, seen := setpoints(zone)
 	if cmd.Zone == 1 {
 		// The wall control's own zone never broadcasts setpoints. Its damper
 		// is the only live sign of it.
@@ -87,6 +98,9 @@ func Encode(cmd Command, snap state.Snapshot) (bus.Frame, error) {
 		}
 	} else if !seen {
 		return refuse("zone %d settings have not been seen recently", cmd.Zone)
+	}
+	if seen && !plausible(heat, cool) {
+		return refuse("zone %d shows heat %d and cool %d, which can't be right", cmd.Zone, heat, cool)
 	}
 	if !seen && (cmd.Heat == 0 || cmd.Cool == 0) {
 		return refuse("zone %d settings are not visible on the bus: send heat and cool together", cmd.Zone)
@@ -110,8 +124,8 @@ func Encode(cmd Command, snap state.Snapshot) (bus.Frame, error) {
 	}
 	p[offFlags] = flags
 	for z := 1; z <= 8; z++ {
-		h, c, ok := observed(snap.Zones[z])
-		if z == cmd.Zone || !ok {
+		h, c, _ := setpoints(snap.Zones[z])
+		if z == cmd.Zone || !plausible(h, c) {
 			h, c = heat, cool
 		}
 		p[offHeat+z-1], p[offCool+z-1] = byte(h), byte(c)

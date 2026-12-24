@@ -45,6 +45,7 @@ func writeRig(armed bool) (*daemon, *tap, *bytes.Buffer) {
 		d.st.Apply(protocol.Reading{Zone: z, Field: "cool_setpoint", Value: 78, TS: time.Now()})
 	}
 	tp := newTap(&port, d.rec)
+	tp.Read(make([]byte, 1)) // nothing there: now listening
 	d.ctl = samctl.New(tp, armed, d.noteResult)
 	return d, tp, &port
 }
@@ -52,7 +53,7 @@ func writeRig(armed bool) (*daemon, *tap, *bytes.Buffer) {
 func TestCommandToDryRunFrame(t *testing.T) {
 	d, tp, port := writeRig(false)
 	d.handleCommand("infinid/cmd/zone/basement/set", []byte(`{"heat":69}`), false)
-	d.tickWrites(tp, time.Now().Add(time.Minute))
+	d.tickWrites(tp, time.Now().Add(30*time.Second))
 	r := <-d.results
 	if r.Phase != samctl.DryRun || r.Zone != 3 || r.Heat != 69 || r.Frame == "" {
 		t.Errorf("result = %+v", r)
@@ -69,9 +70,9 @@ func TestArmedWriteIsRecordedAndPausesReads(t *testing.T) {
 	if port.Len() != 0 {
 		t.Fatal("sent within 2 s of our last transmission")
 	}
-	d.tickWrites(tp, time.Now().Add(time.Minute))
-	if port.Len() != 163 || !d.readsPaused() {
-		t.Fatalf("%d bytes sent, paused=%v", port.Len(), d.readsPaused())
+	d.tickWrites(tp, time.Now().Add(30*time.Second))
+	if port.Len() != 163 || !d.readsPaused(tp, time.Now()) {
+		t.Fatalf("%d bytes sent, paused=%v", port.Len(), d.readsPaused(tp, time.Now()))
 	}
 	snap := d.rec.Snapshot()
 	if len(snap) != 1 || snap[0].Src != bus.DevSAM || snap[0].Op != bus.OpWrite {

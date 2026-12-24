@@ -21,7 +21,8 @@ set -- -serial "$SERIAL" \
 [ -n "$MQTT_BROKER" ] && set -- "$@" -mqtt-broker "$MQTT_BROKER" -mqtt-user "$MQTT_USER"
 [ -n "$ZONE_NAMES" ] && set -- "$@" -zone-names "$ZONE_NAMES"
 [ "$SAM" = "true" ] && set -- "$@" -sam
-set -- "$@" -write "$WRITES"
+# Only when asked: a build older than 0.3.0 does not know the flag.
+[ "$WRITES" = "off" ] || set -- "$@" -write "$WRITES"
 
 # Password travels via env, never argv (visible in process lists).
 INFINID_MQTT_PASS=$(jq -r '.mqtt_password' "$CONFIG")

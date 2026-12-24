@@ -45,8 +45,11 @@ func checkWriteMode(mode string, sam bool, broker string) error {
 type tap struct {
 	port   io.ReadWriter
 	rec    *capture.Recorder
-	lastRx atomic.Pointer[time.Time]
+	lastRx atomic.Pointer[time.Time] // when the bus was last known busy
 	lastTx atomic.Pointer[time.Time]
+	// reading is true while someone is waiting for the next byte. While nobody
+	// is, bytes can pile up unseen, so the bus must not be called idle.
+	reading atomic.Bool
 }
 
 func newTap(port io.ReadWriter, rec *capture.Recorder) *tap {
@@ -58,12 +61,24 @@ func newTap(port io.ReadWriter, rec *capture.Recorder) *tap {
 }
 
 func (t *tap) Read(p []byte) (int, error) {
-	n, err := t.port.Read(p)
-	if n > 0 {
+	if !t.reading.Load() {
 		now := time.Now()
 		t.lastRx.Store(&now)
+		t.reading.Store(true)
+	}
+	n, err := t.port.Read(p)
+	if n > 0 {
+		t.reading.Store(false)
 	}
 	return n, err
+}
+
+// lastByte is when the bus was last known busy: now, if nobody is listening.
+func (t *tap) lastByte(now time.Time) time.Time {
+	if !t.reading.Load() {
+		return now
+	}
+	return *t.lastRx.Load()
 }
 
 func (t *tap) Write(p []byte) (int, error) {
@@ -125,10 +140,13 @@ func (d *daemon) tickWrites(t *tap, now time.Time) {
 	d.schedMu.Lock()
 	defer d.schedMu.Unlock()
 	if d.ctl != nil && now.Sub(*t.lastTx.Load()) >= 2*time.Second {
-		d.ctl.Tick(now, *t.lastRx.Load(), d.snapshotNow)
+		d.ctl.Tick(now, t.lastByte(now), d.snapshotNow)
 	}
 }
 
 // readsPaused: while a write is being followed, SAM reads wait, so an answer
-// can only be the answer to the write. Callers hold schedMu.
-func (d *daemon) readsPaused() bool { return d.ctl != nil && d.ctl.Busy() }
+// can only be the answer to the write. They also wait 2 s after anything we
+// transmit. Callers hold schedMu.
+func (d *daemon) readsPaused(t *tap, now time.Time) bool {
+	return d.ctl != nil && (d.ctl.Busy() || now.Sub(*t.lastTx.Load()) < 2*time.Second)
+}

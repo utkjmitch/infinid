@@ -196,7 +196,7 @@ func TestSafetySweep(t *testing.T) {
 		}
 		z := 2 + rng.Intn(2)
 		r.snap.Zones[z] = map[string]state.Field{
-			"heat_setpoint": {Value: float64(55 + rng.Intn(20)), TS: r.now, Stale: rng.Intn(5) == 0},
+			"heat_setpoint": {Value: float64(55+rng.Intn(20)) * float64(min(1, rng.Intn(10))), TS: r.now, Stale: rng.Intn(5) == 0},
 			"cool_setpoint": {Value: float64(70 + rng.Intn(20)), TS: r.now},
 		}
 		if rng.Intn(3) == 0 {

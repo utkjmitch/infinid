@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	_ "time/tzdata" // the add-on image has no zone files, and fault dates need local time
 
 	"github.com/utkjmitch/infinid/bus"
 	"github.com/utkjmitch/infinid/capture"
@@ -136,10 +137,14 @@ func main() {
 		writeMode: *writeMode, baseTopic: *baseTopic, zoneNames: zoneNames,
 		results: make(chan samctl.Result, 64),
 	}
+	log.Printf("fault dates use this clock: %s", time.Now().Format("2006-01-02 15:04 MST -0700"))
 	if *writeMode != writeOff {
+		if err := mqtt.CheckZoneNames(zoneNames); err != nil {
+			log.Fatal(err)
+		}
 		go d.resultLoop(pub)
 		pub.Subscribe(mqtt.CommandFilter(*baseTopic), d.handleCommand)
-		log.Printf("write: %s, listening on %s", *writeMode, mqtt.CommandFilter(*baseTopic))
+		log.Printf("write: %s", *writeMode)
 	}
 
 	if *restAddr != "" {
@@ -311,7 +316,7 @@ func (d *daemon) run(device string) error {
 					// below), so the read-modify-write can't interleave
 					// with the other goroutine's and lose an update.
 					d.schedMu.Lock()
-					if !d.readsPaused() {
+					if !d.readsPaused(line, now) {
 						sched.Tick(now)
 					}
 					fails := sched.Failures()
@@ -336,6 +341,7 @@ func (d *daemon) run(device string) error {
 			close(stop)
 			<-done
 			d.schedMu.Lock()
+			d.ctl.Abort("the bus connection closed", time.Now())
 			d.ctl = nil
 			d.schedMu.Unlock()
 		}()
@@ -418,7 +424,7 @@ func (d *daemon) run(device string) error {
 				d.ctl.NoteFrame(f, now)
 			}
 			sched.NoteFrame(f, now)
-			if !d.readsPaused() {
+			if !d.readsPaused(line, now) {
 				sched.Tick(now) // between frames = the natural inter-frame gap
 			}
 			fails := sched.Failures()

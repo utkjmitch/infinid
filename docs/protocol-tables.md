@@ -181,7 +181,8 @@ verified 2026-06-26):
 - byte 0: `active_zones` — zone bitmask on read (which zones exist); on write,
   zone selector. infinitude's live SAM captures show writes carry a **zero-based
   zone index** (zone 1 → 0x00, zone 4 → 0x03), while the wiki describes a zone
-  bitmap — sources disagree; confirm on capture.
+  bitmap. infinid uses the index (2026-12-24: three implementations against
+  the wiki); the first live write settles it.
 - byte 1: `metric_units` — 0=English(°F), 1=Metric(°C). All temperatures,
   setpoints and the OAT in table-0x3B registers are in this unit.
 - byte 2: `change_flags` on write (see 3B03), 0x00 on read.
@@ -532,6 +533,11 @@ Hunterhill's air-handler *address* 0x3e01 — do not conflate.
 ## Faults and alarms
 
 ### `4202` — thermostat fault history (table 0x42 LASTTEN, row 2; 70–72 bytes, R/W)
+
+> **Checked here 2026-12-24:** entries start at byte 0, and in 72-byte replies the
+> last two bytes are the control's own day counter for today. Date an entry as
+> today minus the difference. On our control the 2013-01-01 epoch below gives
+> wrong dates.
 
 Sources: infinitesp `REG_TSTAT_FAULTS` + `has_active_fault()` +
 `text_sensor` decode; infinitude `Frame.pm` `'4202'` (cross-referenced against

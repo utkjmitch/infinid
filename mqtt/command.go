@@ -18,6 +18,23 @@ func ZoneSlug(names []string, z int) string {
 	return fmt.Sprintf("zone_%d", z)
 }
 
+// CheckZoneNames refuses names that would let one topic mean two zones.
+func CheckZoneNames(names []string) error {
+	seen := map[string]int{}
+	for z := 1; z <= 8; z++ {
+		slug := ZoneSlug(names, z)
+		var n int
+		if _, err := fmt.Sscanf(slug, "zone_%d", &n); err == nil && n != z {
+			return fmt.Errorf("zone %d is called %q", z, slug)
+		}
+		if first, ok := seen[slug]; ok {
+			return fmt.Errorf("zones %d and %d are both called %q", first, z, slug)
+		}
+		seen[slug] = z
+	}
+	return nil
+}
+
 // CommandFilter is the subscription that carries every zone command.
 func CommandFilter(base string) string { return base + "/cmd/zone/+/set" }
 

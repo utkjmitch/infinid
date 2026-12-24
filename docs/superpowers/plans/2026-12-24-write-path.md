@@ -12,7 +12,9 @@
 
 ## Status
 
-Written 2026-12-24. Not approved for building. The code below was compiled and its tests run against `756cccc` before it was put here; it is not in the program.
+Written and approved for building 2026-12-24. Tasks 1 to 4 are built. Tasks 5 and 6 each need the operator's go-ahead.
+
+A fresh review then found problems, and the fixes changed `samctl/`, `mqtt/`, `cmd/infinid/` and `run.sh`. **Where the code below differs from the source files, the source files are right.** The tests for those fixes are in `samctl/review_test.go` and `cmd/infinid/review_test.go`.
 
 ## Evidence and open questions
 
@@ -44,7 +46,7 @@ Task 6 answers both unknowns with up to three small changes. If the control igno
 - **An old command replayed by the broker after a restart.** It must be refused. Pinned in Task 3 (`retained`).
 - **A write that is accepted and ignored.** It must end as failed, not as success. Pinned in Task 2 (`TestAcceptedButIgnoredFails`).
 - **A setpoint already at the commanded value before the send.** An old broadcast must not count as confirmation. Pinned in Task 2 (`TestOldBroadcastDoesNotConfirm`).
-- **A control that reads the zone byte differently.** The write must not disturb another zone. Every other slot carries that zone's own current value; pinned in Task 2 (`TestEncodeZone3Heat`).
+- **A control that reads the zone byte differently.** The write must not disturb another zone. Every other slot carries that zone's last broadcast value. Bedrooms never broadcasts one, so its slot carries the commanded zone's values; pinned in Task 2 (`TestEncodeZone3Heat`).
 - **The serial adapter unplugged mid-command.** The daemon must reopen the bus and not resend on its own. The controller is rebuilt empty on reopen (Task 4); a failed write is pinned in Task 2 (`TestSerialErrorFails`).
 
 ## Files
@@ -1740,8 +1742,8 @@ With `-write dry-run` or `-write armed`:
 **Needs the operator's go-ahead: it restarts the infinid add-on.** Bus readings pause while it restarts, and the recording changes files. Heating carries on; the wall control runs it.
 
 - [ ] **Step 1: Start a fresh recording.** The current file hit its 8 GB cap on 2026-10-19, so nothing has been recorded since. On the Pi, with the add-on stopped, rename `/share/infinid/capture.jsonl` to `capture-2026-09-28-to-10-19.jsonl`. Delete nothing. Check that at least 20 GB is free first (76 GB on 12-24).
-- [ ] **Step 2: Load the new version.** Copy the Pi's three add-on files to a dated backup folder. Compare them with the repo's: `config.yaml` and `run.sh` matched on 12-24, `Dockerfile` didn't, so read that difference before replacing it. Pin `INFINID_REF` to the merge commit, copy the files over, reload and update the add-on.
-- [ ] **Step 3: Set `sam_reads: true` and `writes: dry-run`. Restart the add-on.** Expected in its log: `write: dry-run, listening on infinid/cmd/zone/+/set`.
+- [ ] **Step 2: Load the new version.** Copy the Pi's three add-on files to a dated backup folder. Compare them with the repo's: `config.yaml` and `run.sh` matched on 12-24, `Dockerfile` didn't, so read that difference before replacing it. Pin `INFINID_REF` to the merge commit, in the repo as well as on the Pi, because the old pin doesn't have this feature. Copy the files over, reload and update the add-on.
+- [ ] **Step 3: Set `sam_reads: true` and `writes: dry-run`. Restart the add-on.** Expected in its log: `write: dry-run`, `mqtt: subscribed to infinid/cmd/zone/+/set`, and `fault dates use this clock:` with the correct Eastern time.
 - [ ] **Step 4: Check the faults.** Within a minute the event log shows the fault history. Expected: code 172 dated 2026-07-28 09:16, and code 146 dated 08-25 and 08-27. Compare any newer entries with the panel's fault page.
 - [ ] **Step 5: Send one dry-run command per zone** (Basement heat 69, Living Room heat 66, Bedrooms heat 67 with cool 78). Expected: three `dry_run` results. Decode each frame and check it byte by byte: zone index 2, 1, 0; flags 04, 04, 0c; every other zone's slot holding its own current setting.
 - [ ] **Step 6: Confirm nothing was sent.** The recording has no `op` `0c` frame from `9201`. Leave it a day in dry run. Expected: no new fault, and `sam_failures` rising by no more than a few an hour.
@@ -1761,7 +1763,7 @@ With `-write dry-run` or `-write armed`:
 | Try | Command | Proof |
 |---|---|---|
 | A | Basement `{"heat": 69}` (one below Step 1's setting) | `confirmed`, and the panel |
-| B | The same with `"hold": true` | `confirmed`, and the panel |
+| B | The same with `"hold": true` | `confirmed` for the temperature. The hold shows only on the panel: check all three zones, because the hold field covers every zone and ours sets only Basement's bit |
 | C | Bedrooms, one degree lower, sent with its current cool setting | The panel only; the result stops at `acknowledged` |
 
 Read each result before the next try:

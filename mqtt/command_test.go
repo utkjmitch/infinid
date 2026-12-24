@@ -47,3 +47,16 @@ func TestParseCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckZoneNames(t *testing.T) {
+	for _, bad := range [][]string{{"den", "den"}, {"zone_2", "den"}} {
+		if CheckZoneNames(bad) == nil {
+			t.Errorf("%v accepted: a command could reach the wrong zone", bad)
+		}
+	}
+	for _, good := range [][]string{nil, {"bedrooms", "living_room", "basement"}, {"zone_1", "den"}} {
+		if err := CheckZoneNames(good); err != nil {
+			t.Errorf("%v: %v", good, err)
+		}
+	}
+}

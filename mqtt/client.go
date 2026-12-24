@@ -110,8 +110,18 @@ func (p *PahoPublisher) resubscribe() {
 		fn(m.Topic(), m.Payload(), m.Retained())
 	})
 	go func() {
-		if !tok.WaitTimeout(10*time.Second) || tok.Error() != nil {
-			log.Printf("mqtt: subscribe %s failed: %v", filter, tok.Error())
+		done := tok.WaitTimeout(10 * time.Second)
+		// The broker can answer and still say no (0x80); paho reports that
+		// only here, not as an error.
+		st, _ := tok.(*paho.SubscribeToken)
+		if done && tok.Error() == nil && (st == nil || st.Result()[filter] != 0x80) {
+			log.Printf("mqtt: subscribed to %s", filter)
+			return
+		}
+		log.Printf("mqtt: subscribe to %s failed (%v), trying again in 30 s", filter, tok.Error())
+		time.Sleep(30 * time.Second)
+		if p.c.IsConnectionOpen() {
+			p.resubscribe()
 		}
 	}()
 }
