@@ -394,13 +394,13 @@ func TestFaultAndHealthEntities(t *testing.T) {
 			t.Errorf("no discovery for %s", id)
 		}
 	}
-	for _, id := range []string{"infinid_fault_active", "infinid_bus_online"} {
+	for _, id := range []string{"infinid_bus_online"} {
 		if len(p.msgs["homeassistant/binary_sensor/"+id+"/config"]) == 0 {
 			t.Errorf("no discovery for binary_sensor %s", id)
 		}
 	}
 	e.PublishHealth(Health{FramesPerMin: 1500, UnknownFrames: 12, SAMFailures: 0,
-		BusOnline: true, FaultCount: 2, LastFault: "171 @ 2026-07-28 09:16 (x1)", FaultActive: false}, t0)
+		BusOnline: true, FaultsRead: true, FaultCount: 2, LastFault: "171 @ 2026-07-28 09:16 (x1)"}, t0)
 	if got := p.msgs["infinid/frames_per_min/state"]; len(got) != 1 || got[0] != "1500" {
 		t.Errorf("frames_per_min = %v", got)
 	}
@@ -425,7 +425,7 @@ func TestHealthNotRetractedByPublishState(t *testing.T) {
 	}, nil)
 	e.PublishState(snap, t0)
 	e.PublishHealth(Health{FramesPerMin: 1500, UnknownFrames: 12, SAMFailures: 0,
-		BusOnline: true, FaultCount: 2, LastFault: "171 @ 2026-07-28 09:16 (x1)", FaultActive: false}, t0)
+		BusOnline: true, FaultsRead: true, FaultCount: 2, LastFault: "171 @ 2026-07-28 09:16 (x1)"}, t0)
 	// A second PublishState call must not touch the health topics at all.
 	e.PublishState(snap, t0.Add(time.Second))
 	topic := "infinid/bus_online/state"
@@ -557,5 +557,33 @@ func TestReassertRepublishesEverything(t *testing.T) {
 	}
 	if got := len(p.msgs[healthTopic]); got != healthBefore+1 {
 		t.Errorf("health not republished after Reassert: %d messages, want %d", got, healthBefore+1)
+	}
+}
+
+// Removing an entity takes an empty retained config: without it the broker
+// keeps the old one and Home Assistant goes on showing "Fault active".
+func TestFaultActiveEntityIsRemoved(t *testing.T) {
+	p := newFake()
+	e := New(p, testConfig())
+	e.PublishDiscovery(nil)
+	e.PublishHealth(Health{BusOnline: true}, t0)
+	for _, topic := range []string{
+		"homeassistant/binary_sensor/infinid_fault_active/config",
+		"infinid/fault_active/state",
+	} {
+		if got := p.msgs[topic]; len(got) != 1 || got[0] != "" {
+			t.Errorf("%s = %q, want one empty message", topic, got)
+		}
+	}
+}
+
+// Before the control's list has been read, a count of 0 would be a false "no faults".
+func TestFaultsUnknownUntilRead(t *testing.T) {
+	p := newFake()
+	e := New(p, testConfig())
+	e.PublishHealth(Health{BusOnline: true}, t0)
+	e.PublishHealth(Health{BusOnline: true, FaultsRead: true}, t0.Add(time.Second))
+	if got := p.msgs["infinid/fault_count/state"]; len(got) != 2 || got[0] != "None" || got[1] != "0" {
+		t.Errorf("fault_count = %v, want [None 0]", got)
 	}
 }

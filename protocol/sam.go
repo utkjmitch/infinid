@@ -130,7 +130,6 @@ type Fault struct {
 	Code   int
 	Source byte // bus address class: 0x20 thermostat, 0x40 IDU, 0x52 ODU
 	Time   time.Time
-	Active bool
 	Count  int
 }
 
@@ -144,6 +143,10 @@ var legacyFaultEpoch = time.Date(2013, 1, 1, 0, 0, 0, 0, time.UTC)
 // starting point doesn't matter. Verified against the 2026-08-28 reply: it
 // dates code 172 to 2026-07-28 09:16, as the panel page showed, and code 146
 // to 08-25 and 08-27, as the incident record has it.
+//
+// Bit 7 of the last byte isn't "active", as infinitesp reads it: on 2026-12-24
+// it said so for three faults, two of them from August, that the wall screen
+// listed only as history. Its meaning isn't known, so nothing here reports it.
 //
 // now is when the reply arrived; loc is the zone the control's clock is in
 // (nil = time.Local). ok=false means "not decodable": wrong shape, or a
@@ -185,8 +188,7 @@ func DecodeFaults(f bus.Frame, now time.Time, loc *time.Location) ([]Fault, bool
 			Code:   int(e[0]),
 			Source: e[1],
 			Time:   time.Date(day.Year(), day.Month(), day.Day(), hour, min, 0, 0, loc),
-			Active: e[6]&0x80 == 0, // bit 7 INVERTED: 0 = active
-			Count:  int(e[6] & 0x7f),
+			Count:  int(e[6] & 0x7f), // bit 7 is dropped: see above
 		})
 	}
 	return out, true

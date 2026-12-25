@@ -168,39 +168,92 @@ func TestClassifyGapNoReference(t *testing.T) {
 	}
 }
 
-func TestFaultTransitions(t *testing.T) {
+func TestFaultHistoryWiped(t *testing.T) {
 	j, path := testJournal(t)
 	defer j.Close()
-	active := []protocol.Fault{{Code: 12, Source: 0x40, Time: t0, Active: true, Count: 1}}
-	j.NoteFaults(active, t0)
-	j.NoteFaults(active, t0.Add(time.Hour)) // unchanged → no duplicate event
-	cleared := []protocol.Fault{{Code: 12, Source: 0x40, Time: t0, Active: false, Count: 1}}
-	j.NoteFaults(cleared, t0.Add(2*time.Hour))
+	table := []protocol.Fault{{Code: 12, Source: 0x40, Time: t0, Count: 1}}
+	j.NoteFaults(table, t0)
+	j.NoteFaults(table, t0.Add(time.Hour)) // unchanged → no duplicate event
 	j.NoteFaults(nil, t0.Add(3*time.Hour)) // history wiped → manually_cleared
-	lines := readLines(t, path)
-	joined := strings.Join(lines, "\n")
+	joined := strings.Join(readLines(t, path), "\n")
 	if strings.Count(joined, `"fault_seen"`) != 1 {
 		t.Errorf("want exactly one fault_seen: %s", joined)
 	}
-	if !strings.Contains(joined, `"self_cleared"`) {
-		t.Errorf("active→cleared with entry retained must be self_cleared: %s", joined)
-	}
 	if !strings.Contains(joined, `"manually_cleared"`) {
 		t.Errorf("history wipe must be manually_cleared: %s", joined)
+	}
+	if strings.Contains(joined, `"active"`) {
+		t.Errorf("the journal must not claim a fault is active: %s", joined)
+	}
+}
+
+// The control logged code 55 from sources 22 and 23 in the same minute on
+// 2026-09-09, and only one of them reached the journal.
+func TestSameFaultFromTwoSources(t *testing.T) {
+	j, path := testJournal(t)
+	a := protocol.Fault{Code: 55, Source: 0x22, Time: t0, Count: 1}
+	b := protocol.Fault{Code: 55, Source: 0x23, Time: t0, Count: 1}
+	j.NoteFaults([]protocol.Fault{a, b}, t0)
+	j.Close()
+	before := readLines(t, path)
+	if n := strings.Count(strings.Join(before, "\n"), `"fault_seen"`); n != 2 {
+		t.Fatalf("fault_seen = %d, want 2", n)
+	}
+	j, err := OpenJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.NoteFaults([]protocol.Fault{a, b}, t0.Add(time.Hour))
+	if after := readLines(t, path); len(after) != len(before) {
+		t.Errorf("reopening reported them again: %v", after[len(before):])
+	}
+	j.NoteFaults(nil, t0.Add(2*time.Hour))
+	j.Close()
+	j, err = OpenJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	j.NoteFaults([]protocol.Fault{b}, t0.Add(3*time.Hour))
+	if e := lastEvent(t, path); e.Type != "fault_seen" {
+		t.Errorf("after a wipe the fault is new again, got %+v", e)
+	}
+}
+
+// What the control lists now, not everything the journal ever held: it has
+// 10 slots, so older entries drop off.
+func TestFaultTable(t *testing.T) {
+	j, _ := testJournal(t)
+	defer j.Close()
+	if _, ok := j.FaultTable(); ok {
+		t.Error("nothing read yet, so there is no table")
+	}
+	older := protocol.Fault{Code: 161, Source: 0x20, Time: t0, Count: 4}
+	newer := protocol.Fault{Code: 189, Source: 0x20, Time: t0.Add(time.Hour), Count: 4}
+	j.NoteFaults([]protocol.Fault{older}, t0)
+	j.NoteFaults([]protocol.Fault{newer}, t0.Add(2*time.Hour))
+	if got, ok := j.FaultTable(); !ok || len(got) != 1 || got[0] != newer {
+		t.Errorf("table = %+v ok=%v, want only the newer fault", got, ok)
+	}
+	j.NoteFaults([]protocol.Fault{older, newer}, t0.Add(3*time.Hour))
+	if got, _ := j.FaultTable(); len(got) != 2 || got[0] != newer {
+		t.Errorf("table = %+v, want newest first", got)
+	}
+	j.NoteFaults(nil, t0.Add(4*time.Hour))
+	if got, ok := j.FaultTable(); !ok || len(got) != 0 {
+		t.Errorf("table = %+v ok=%v, want an empty table that was read", got, ok)
 	}
 }
 
 func TestFaultRecurred(t *testing.T) {
 	j, path := testJournal(t)
-	faultA := protocol.Fault{Code: 12, Source: 0x40, Time: t0, Active: true, Count: 1}
+	faultA := protocol.Fault{Code: 12, Source: 0x40, Time: t0, Count: 1}
 	j.NoteFaults([]protocol.Fault{faultA}, t0)
-	faultARecurred := protocol.Fault{Code: 12, Source: 0x40, Time: t0, Active: true, Count: 3}
+	faultARecurred := protocol.Fault{Code: 12, Source: 0x40, Time: t0, Count: 3}
 	j.NoteFaults([]protocol.Fault{faultARecurred}, t0.Add(time.Hour))
 
-	faultB := protocol.Fault{Code: 20, Source: 0x41, Time: t0, Active: true, Count: 1}
+	faultB := protocol.Fault{Code: 20, Source: 0x41, Time: t0, Count: 1}
 	j.NoteFaults([]protocol.Fault{faultARecurred, faultB}, t0.Add(2*time.Hour))
-	faultBCleared := protocol.Fault{Code: 20, Source: 0x41, Time: t0, Active: false, Count: 1}
-	j.NoteFaults([]protocol.Fault{faultARecurred, faultBCleared}, t0.Add(3*time.Hour))
 	j.Close()
 
 	lines := readLines(t, path)
@@ -220,13 +273,9 @@ func TestFaultRecurred(t *testing.T) {
 	}
 	// Replaying the identical current state must not re-emit anything,
 	// including no duplicate fault_seen for the already-known faults.
-	j2.NoteFaults([]protocol.Fault{faultARecurred, faultBCleared}, t0.Add(4*time.Hour))
+	j2.NoteFaults([]protocol.Fault{faultARecurred, faultB}, t0.Add(4*time.Hour))
 	after := readLines(t, path)
 	if len(after) != before {
 		t.Errorf("replay round-trip re-emitted events: before=%d after=%d\n%s", before, len(after), strings.Join(after, "\n"))
-	}
-	active := j2.ActiveFaults()
-	if len(active) != 1 || active[0].Source != 0x40 || active[0].Count != 3 {
-		t.Errorf("replayed active fault wrong, want Source=0x40 Count=3: %+v", active)
 	}
 }

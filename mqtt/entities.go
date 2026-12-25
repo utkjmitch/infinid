@@ -91,14 +91,13 @@ var zoneEntities = []entityDef{
 // and re-open the PublishHealth/PublishState retraction collision (see the
 // Exporter.lastHealth doc comment in exporter.go).
 var healthEntities = []entityDef{
-	{field: "last_fault", object: "last_fault", name: "Last fault", text: true},
-	{field: "fault_count", object: "fault_count", name: "Fault count", stateClass: "measurement"},
+	{field: "last_fault", object: "last_fault", name: "Last fault in history", text: true},
+	{field: "fault_count", object: "fault_count", name: "Faults in history", stateClass: "measurement"},
 	{field: "frames_per_min", object: "frames_per_min", name: "Bus frames/min", stateClass: "measurement"},
 	{field: "unknown_frames", object: "unknown_frames", name: "Unknown frames", stateClass: "total_increasing"},
 	{field: "sam_failures", object: "sam_failures", name: "SAM read failures", stateClass: "total_increasing"},
 }
 
 var binaryEntities = []entityDef{
-	{field: "fault_active", object: "fault_active", name: "Fault active", deviceClass: "problem"},
 	{field: "bus_online", object: "bus_online", name: "Bus online", deviceClass: "connectivity"},
 }

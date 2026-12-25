@@ -107,6 +107,11 @@ func (e *Exporter) PublishDiscovery(zones []int) {
 	for _, def := range binaryEntities {
 		e.publishConfig(def, def.object, e.hubDevice(), "binary_sensor")
 	}
+	for _, t := range e.removedTopics() {
+		if !e.discovered[t] && e.p.Publish(t, nil, true) == nil {
+			e.discovered[t] = true
+		}
+	}
 	for _, z := range zones {
 		for _, def := range zoneEntities {
 			object := fmt.Sprintf(def.object, e.zoneName(z))
@@ -259,9 +264,9 @@ type Health struct {
 	UnknownFrames float64
 	SAMFailures   float64
 	BusOnline     bool
-	FaultActive   bool
-	FaultCount    float64
-	LastFault     string
+	FaultsRead    bool    // the control's fault history has been read since start
+	FaultCount    float64 // entries in that history
+	LastFault     string  // the newest of them
 }
 
 // PublishHealth publishes daemon vitals and fault summary entities. It uses
@@ -307,9 +312,12 @@ func (e *Exporter) PublishHealth(h Health, now time.Time) {
 	pub("frames_per_min", num(h.FramesPerMin))
 	pub("unknown_frames", num(h.UnknownFrames))
 	pub("sam_failures", num(h.SAMFailures))
-	pub("fault_count", num(h.FaultCount))
+	faultCount := "None" // unknown to Home Assistant, unlike 0
+	if h.FaultsRead {
+		faultCount = num(h.FaultCount)
+	}
+	pub("fault_count", faultCount)
 	pub("last_fault", lastFault)
-	pub("fault_active", onoff(h.FaultActive))
 	pub("bus_online", onoff(h.BusOnline))
 }
 
@@ -324,4 +332,13 @@ func (e *Exporter) PublishAvailability(online bool) error {
 		v = "online"
 	}
 	return e.p.Publish(e.availabilityTopic(), []byte(v), true)
+}
+
+// removedTopics are retained topics of entities this version no longer has. An
+// empty message clears them; otherwise Home Assistant keeps the entity.
+func (e *Exporter) removedTopics() []string {
+	return []string{
+		e.cfg.DiscoveryPrefix + "/binary_sensor/infinid_fault_active/config",
+		e.cfg.BaseTopic + "/fault_active/state",
+	}
 }
