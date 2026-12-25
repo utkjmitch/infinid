@@ -75,19 +75,21 @@ counts live.
 
 ## Faults & health
 
-`sensor.infinid_last_fault` (text: `<code> @ <timestamp> (x<count>)`, or
-`None` when no fault is active),
-`sensor.infinid_fault_count`, `binary_sensor.infinid_fault_active`,
+`sensor.infinid_last_fault` (text: `<code> @ <timestamp> (x<count>)`, the
+newest entry in the wall control's fault history, or `None` when it is empty),
+`sensor.infinid_fault_count` (entries in that history, 10 at most),
 `binary_sensor.infinid_bus_online`,
 `sensor.infinid_{frames_per_min,unknown_frames,sam_failures}`.
 `sam_failures`, `unknown_frames`, and the REST `resync_bytes` counter are
 daemon-lifetime running totals (they do not reset when the serial port
-reconnects). The three fault entities are only meaningful when the event
-journal is enabled (`-journal`); without it they read as no-faults, not
-as unknown. They additionally need SAM reads enabled (`-sam`) to have any
-data to report at all — fault history (4202) is SAM-only, with no passive
-path — so on a passive default install (`-journal` on, `-sam` off) they
-read no-faults/`None` too, not unknown.
+reconnects). Both fault entities need the event journal (`-journal`) and SAM reads
+(`-sam`), because the history (4202) has no passive path. Until the first
+read they publish `None`, which Home Assistant shows as unknown.
+
+**An entry in the history doesn't mean the fault is active now.** Nothing we
+can read says that. To act on a fault, watch the journal for `fault_seen` and
+`fault_recurred`. `binary_sensor.infinid_fault_active` was removed in 0.3.1
+for this reason, and startup clears its retained messages.
 
 The full event journal (fault lifecycle, outage classification, device
 liveness) is not an MQTT surface: `GET /events` on the REST port, or the

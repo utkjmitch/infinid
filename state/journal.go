@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -31,8 +32,7 @@ type FaultRecord struct {
 	Source     string    `json:"source"`
 	Time       time.Time `json:"time"`
 	Count      int       `json:"count"`
-	Active     bool      `json:"active"`
-	Resolution string    `json:"resolution,omitempty"` // self_cleared | manually_cleared | unknown
+	Resolution string    `json:"resolution,omitempty"` // manually_cleared
 }
 
 const (
@@ -50,7 +50,9 @@ type Journal struct {
 	busSilent  bool
 	firstCheck time.Time                 // first CheckLiveness call while lastSeen is still empty
 	counters   map[string]float64        // last journaled power counters
-	faults     map[string]protocol.Fault // key: code/source/first-time
+	faults     map[string]protocol.Fault // every fault journaled, by code/source/time
+	table      []protocol.Fault          // the control's list at the last read, newest first
+	tableRead  bool                      // false until the first read since start
 	err        error                     // first Write/Flush error encountered while journaling
 }
 
@@ -76,13 +78,11 @@ func OpenJournal(path string) (*Journal, error) {
 			if e.Fault != nil {
 				switch e.Type {
 				case "fault_seen", "fault_recurred", "fault_cleared":
-					// Mirror live NoteFaults: a cleared fault stays in the
-					// known-fault set with Active:false, it is not deleted —
-					// only a full history wipe removes an entry.
+					// fault_cleared is only in journals from before 0.3.1.
 					f := faultFromRecord(e.Fault)
 					j.faults[faultKey(f)] = f
 				case "fault_history_wiped":
-					delete(j.faults, faultKey(protocol.Fault{Code: e.Fault.Code, Time: e.Fault.Time}))
+					delete(j.faults, faultKey(faultFromRecord(e.Fault)))
 				}
 			}
 		}
@@ -97,19 +97,18 @@ func OpenJournal(path string) (*Journal, error) {
 }
 
 // faultFromRecord reconstructs a protocol.Fault from its journaled form,
-// parsing the two-hex-digit Source string back to a byte (parse errors are
-// ignored, leaving Source at 0 — the journal predates the current daemon or
-// was hand-edited; faultKey doesn't depend on Source so identity is intact).
+// parsing the two-hex-digit Source string back to a byte. A bad Source reads
+// as 0, so that fault is journaled once more when the control next lists it.
 func faultFromRecord(r *FaultRecord) protocol.Fault {
 	var source byte
 	if v, err := strconv.ParseUint(r.Source, 16, 8); err == nil {
 		source = byte(v)
 	}
-	return protocol.Fault{Code: r.Code, Source: source, Time: r.Time, Count: r.Count, Active: r.Active}
+	return protocol.Fault{Code: r.Code, Source: source, Time: r.Time, Count: r.Count}
 }
 
 func faultKey(f protocol.Fault) string {
-	return fmt.Sprintf("%d/%s", f.Code, f.Time.Format(time.RFC3339))
+	return fmt.Sprintf("%d/%02x/%s", f.Code, f.Source, f.Time.Format(time.RFC3339))
 }
 
 // append marshals and writes e, recording (but not logging — see Err) the
@@ -269,13 +268,14 @@ func (j *Journal) ClassifyGap(vals map[string]float64, now time.Time) {
 }
 
 // NoteFaults diffs a fresh 4202 read against the known-fault set.
-// New entry → fault_seen. Active→cleared with the entry retained →
-// fault_cleared/self_cleared. Entire history emptied while faults were
+// New entry → fault_seen. Higher count → fault_recurred. Entire history emptied while faults were
 // known → fault_history_wiped/manually_cleared (the panel's reset wipes
 // resettable faults; the daemon never clears anything).
 func (j *Journal) NoteFaults(current []protocol.Fault, now time.Time) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	j.table, j.tableRead = slices.Clone(current), true
+	sort.SliceStable(j.table, func(i, k int) bool { return j.table[i].Time.After(j.table[k].Time) })
 	if len(current) == 0 && len(j.faults) > 0 {
 		for _, f := range j.faults {
 			j.append(Event{TS: now, Type: "fault_history_wiped", Fault: recordOf(f, "manually_cleared")})
@@ -290,9 +290,6 @@ func (j *Journal) NoteFaults(current []protocol.Fault, now time.Time) {
 		case !known:
 			j.faults[k] = f
 			j.append(Event{TS: now, Type: "fault_seen", Fault: recordOf(f, "")})
-		case prev.Active && !f.Active:
-			j.faults[k] = f
-			j.append(Event{TS: now, Type: "fault_cleared", Fault: recordOf(f, "self_cleared")})
 		case f.Count > prev.Count:
 			j.faults[k] = f
 			j.append(Event{TS: now, Type: "fault_recurred", Fault: recordOf(f, "")})
@@ -302,21 +299,15 @@ func (j *Journal) NoteFaults(current []protocol.Fault, now time.Time) {
 
 func recordOf(f protocol.Fault, resolution string) *FaultRecord {
 	return &FaultRecord{Code: f.Code, Source: fmt.Sprintf("%02x", f.Source),
-		Time: f.Time, Count: f.Count, Active: f.Active, Resolution: resolution}
+		Time: f.Time, Count: f.Count, Resolution: resolution}
 }
 
-// ActiveFaults returns the currently-active known faults, newest first.
-func (j *Journal) ActiveFaults() []protocol.Fault {
+// FaultTable returns the control's fault history as last read, newest first.
+// ok is false until the first read since start.
+func (j *Journal) FaultTable() (faults []protocol.Fault, ok bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	var out []protocol.Fault
-	for _, f := range j.faults {
-		if f.Active {
-			out = append(out, f)
-		}
-	}
-	sort.Slice(out, func(i, k int) bool { return out[i].Time.After(out[k].Time) })
-	return out
+	return slices.Clone(j.table), j.tableRead
 }
 
 // Err returns the first Write/Flush error encountered while journaling, if

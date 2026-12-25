@@ -171,7 +171,7 @@ func main() {
 	}
 }
 
-const version = "0.3.0"
+const version = "0.3.1"
 
 // parseZoneNames validates entity-id-safe slugs: lowercase a-z, 0-9, _.
 func parseZoneNames(s string) []string {
@@ -558,11 +558,11 @@ func (d *daemon) publishLoop() {
 		h := mqtt.Health{FramesPerMin: fpm, UnknownFrames: float64(unknown),
 			SAMFailures: float64(samFail), BusOnline: busOnline}
 		if d.journal != nil {
-			active := d.journal.ActiveFaults()
-			h.FaultActive = len(active) > 0
-			h.FaultCount = float64(len(active))
-			if len(active) > 0 {
-				f := active[0]
+			faults, read := d.journal.FaultTable()
+			h.FaultsRead = read
+			h.FaultCount = float64(len(faults))
+			if len(faults) > 0 {
+				f := faults[0]
 				h.LastFault = fmt.Sprintf("%d @ %s (x%d)", f.Code,
 					f.Time.Format("2006-01-02 15:04"), f.Count)
 			}

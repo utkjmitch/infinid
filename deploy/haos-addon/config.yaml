@@ -1,5 +1,5 @@
 name: infinid
-version: "0.3.0"
+version: "0.3.1"
 slug: infinid
 description: "Carrier Infinity ABCD bus daemon — local decode + MQTT discovery (read-only unless writes are turned on)"
 arch:

@@ -537,7 +537,8 @@ Hunterhill's air-handler *address* 0x3e01 — do not conflate.
 > **Checked here 2026-12-24:** entries start at byte 0, and in 72-byte replies the
 > last two bytes are the control's own day counter for today. Date an entry as
 > today minus the difference. On our control the 2013-01-01 epoch below gives
-> wrong dates.
+> wrong dates. Bit 7 of byte 6 isn't "active" here: it was 0 for three faults, two
+> from August, that the wall screen listed only as history. Its meaning is unknown.
 
 Sources: infinitesp `REG_TSTAT_FAULTS` + `has_active_fault()` +
 `text_sensor` decode; infinitude `Frame.pm` `'4202'` (cross-referenced against
@@ -551,7 +552,7 @@ faults. 10 entries × 7 bytes, newest first (entry 0 = latest):
 | 2 | 1 | hour (0–23) |
 | 3 | 1 | minute (0–59) |
 | 4–5 | 2 | days since **2013-01-01** (u16 BE — nonstandard epoch, "nobody knows why", matches all observed data) |
-| 6 | 1 | bit 7 = active flag, **inverted**: 0 = active, 1 = cleared; bits 0–6 = occurrence count (0–127) |
+| 6 | 1 | bit 7 = active flag, inverted, per infinitesp (**wrong on our control**, see above); bits 0–6 = occurrence count (0–127) |
 
 Empty slots are all-zero (skip when code=source=days=0). Timestamps are naive
 local wall-clock.

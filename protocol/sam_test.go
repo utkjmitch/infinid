@@ -130,21 +130,21 @@ func TestFilterLife3B05(t *testing.T) {
 
 func TestFaultHistory4202(t *testing.T) {
 	// Entry layout: code, source addr, hour, minute, days-since-2013-01-01
-	// (u16 BE), bit7-inverted-active + count. Entry 0 newest.
+	// (u16 BE), bit 7 (meaning unknown) + count. Entry 0 newest.
 	// Fixed offset (not a named zone) keeps the test independent of the
 	// machine's local TZ database while still exercising real loc injection.
 	loc := time.FixedZone("TEST-4", -4*3600)
 	p := make([]byte, 70)
-	// Entry 0: code 171, source 0x20, 09:16, day 4956 (=2026-07-28), cleared, count 1.
+	// Entry 0: code 171, source 0x20, 09:16, day 4956 (=2026-07-28), bit 7 set, count 1.
 	copy(p[0:7], []byte{171, 0x20, 9, 16, 0x13, 0x5c, 0x81})
-	// Entry 1: code 12, source 0x40, 14:30, same day, ACTIVE (bit7=0), count 3.
+	// Entry 1: code 12, source 0x40, 14:30, same day, bit 7 clear, count 3.
 	copy(p[7:14], []byte{12, 0x40, 14, 30, 0x13, 0x5c, 0x03})
 	faults, ok := DecodeFaults(samFrame([]byte{0x00, 0x42, 0x02}, p), noon, loc)
 	if !ok || len(faults) != 2 {
 		t.Fatalf("faults = %+v ok=%v, want 2 entries", faults, ok)
 	}
 	f0 := faults[0]
-	if f0.Code != 171 || f0.Source != 0x20 || f0.Active || f0.Count != 1 {
+	if f0.Code != 171 || f0.Source != 0x20 || f0.Count != 1 {
 		t.Errorf("entry 0 = %+v", f0)
 	}
 	if f0.Time.Format("2006-01-02 15:04") != "2026-07-28 09:16" {
@@ -153,7 +153,7 @@ func TestFaultHistory4202(t *testing.T) {
 	if f0.Time.Location() != loc {
 		t.Errorf("entry 0 location = %v, want injected loc", f0.Time.Location())
 	}
-	if !faults[1].Active || faults[1].Count != 3 {
+	if faults[1].Count != 3 {
 		t.Errorf("entry 1 = %+v", faults[1])
 	}
 	// nil loc defaults to time.Local.

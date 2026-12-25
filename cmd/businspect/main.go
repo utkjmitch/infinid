@@ -345,8 +345,8 @@ var faultEpoch = time.Date(2013, 1, 1, 0, 0, 0, 0, time.UTC)
 // decodeFaultHistory best-effort decodes as many 7-byte LASTTEN entries as
 // fit in payload, per docs/protocol-tables.md §Faults (UNVERIFIED layout):
 // code, source bus address, hour, minute, days-since-2013-01-01 (u16 BE),
-// and a status byte whose bit 7 is inverted (0 = active, 1 = cleared) with
-// the low 7 bits an occurrence count. All-zero entries (empty slots) are
+// and a status byte: bit 7 has no known meaning, the low 7 bits are an
+// occurrence count. All-zero entries (empty slots) are
 // skipped.
 func decodeFaultHistory(payload []byte) []string {
 	var out []string
@@ -358,14 +358,10 @@ func decodeFaultHistory(payload []byte) []string {
 		if code == 0 && srcAddr == 0 && days == 0 {
 			continue
 		}
-		state := "active"
-		if status&0x80 != 0 {
-			state = "cleared"
-		}
 		count := status & 0x7f
 		date := faultEpoch.AddDate(0, 0, int(days))
-		out = append(out, fmt.Sprintf("code=%d src=0x%02x %02d:%02d %s (%s, count=%d)",
-			code, srcAddr, hour, minute, date.Format("2006-01-02"), state, count))
+		out = append(out, fmt.Sprintf("code=%d src=0x%02x %02d:%02d %s (bit7=%d, count=%d)",
+			code, srcAddr, hour, minute, date.Format("2006-01-02"), status>>7, count))
 	}
 	return out
 }
