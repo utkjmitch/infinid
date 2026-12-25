@@ -1,6 +1,6 @@
 FROM golang:1.25-alpine AS build
 RUN apk add --no-cache git
-ARG INFINID_REF=99cbedbeb99fb6597879c52c4408487233cfc45f
+ARG INFINID_REF=869febfda9fce2366593786c733ea79f3630c5ea
 RUN git clone https://github.com/utkjmitch/infinid.git /src \
  && cd /src && git checkout "$INFINID_REF" \
  && CGO_ENABLED=0 go build -o /infinid ./cmd/infinid
